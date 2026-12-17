@@ -36,6 +36,9 @@
   #stats { margin-left: auto; color: var(--dim); font-size: 13px; font-variant-numeric: tabular-nums; }
   #stats b { color: var(--fg); font-weight: 500; }
   #notes { padding: 8px 18px; font-size: 13px; color: var(--dim); border-bottom: 1px solid var(--line); }
+  #perf { padding: 6px 18px; font-size: 13px; color: var(--dim); border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+  #perf:empty { display: none; }
+  #perf b { color: var(--fg); font-weight: 500; }
   #notes .warn { color: var(--warn); }
   #notes .err { color: var(--err); }
   #notes .ok { color: var(--accent); }
@@ -64,6 +67,7 @@
   <button id="connect" class="primary">Connect</button>
   <div id="stats"></div>
 </header>
+<div id="perf"></div>
 <div id="notes"></div>
 
 <main>
@@ -246,7 +250,7 @@ setInterval(() => {
   const now = performance.now(), dt = (now - rateStart) / 1000;
   rxFps = frames / dt; rxKbps = bytes * 8 / 1000 / dt;
   frames = bytes = 0; rateStart = now;
-  if (!ws || !lastStatus) { $('stats').textContent = ''; return; }
+  if (!ws || !lastStatus) { $('stats').textContent = ''; showPerf(null); return; }
   const s = lastStatus;
   // An <img> doesn't expose MJPEG frame counts, so only the board's rate is known then.
   const rx = transport.value === 'ws'
@@ -255,7 +259,20 @@ setInterval(() => {
   $('stats').innerHTML = s.camera_ok
     ? `<b>${s.width}×${s.height}</b> · ${rx} · board ${s.fps.toFixed(1)} fps · ${s.clients} stream${s.clients === 1 ? '' : 's'} open`
     : '<span style="color:var(--err)">camera error</span>';
+  showPerf(s);
 }, 1000);
+
+// Board-side timings (firmware with encoder/pixformat options; older firmware omits them).
+const ENCODERS = ['esp32-camera', 'esp_new_jpeg', 'esp_new_jpeg dual-core'];
+const PIXFORMATS = ['RGB565', 'YUV422'];
+function showPerf(s) {
+  if (!s || s.encode_ms === undefined || !s.camera_ok) { $('perf').innerHTML = ''; return; }
+  const setup = `${ENCODERS[s.encoder] ?? 'encoder ' + s.encoder} · ${PIXFORMATS[s.pixformat] ?? 'format ' + s.pixformat} · q${s.quality}`;
+  // capture ≈ 0 ms means the sensor keeps up and encoding is the bottleneck.
+  $('perf').innerHTML = s.fps > 0
+    ? `Board: ${setup} · encode <b>${s.encode_ms.toFixed(1)}</b> ms · capture <b>${s.capture_ms.toFixed(1)}</b> ms · <b>${s.jpeg_kb.toFixed(1)}</b> KB/frame`
+    : `Board: ${setup} · idle`;
+}
 
 // --- init -----------------------------------------------------------------------
 const params = new URLSearchParams(location.search);
