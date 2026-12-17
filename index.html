@@ -3,9 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>K10 Camera – HTTPS viewer</title>
+<title>ESP32 Camera – HTTPS viewer</title>
 <!--
-  Standalone viewer for the K10 camera web server, meant to be served over
+  Standalone viewer for the ESP32 camera web server, meant to be served over
   HTTPS from a public origin (GitHub Pages, any static host) to try Chrome's
   Local Network Access for WebSockets.
 
@@ -58,7 +58,7 @@
 </head>
 <body>
 <header>
-  <h1>K10 Camera <span>HTTPS viewer</span></h1>
+  <h1>ESP32 Camera <span>HTTPS viewer</span></h1>
   <input id="host" placeholder="board IP, e.g. 192.168.1.50" spellcheck="false">
   <select id="transport" title="How video is delivered">
     <option value="ws">WebSocket (/ws)</option>
@@ -72,7 +72,7 @@
 
 <main>
   <section id="viewer">
-    <div id="placeholder">Enter the IP shown on the K10's screen and press Connect.</div>
+    <div id="placeholder">Enter the IP shown on the ESP32's screen and press Connect.</div>
     <img id="image" alt="camera">
   </section>
 
@@ -160,7 +160,7 @@ img.onerror = () => {
 };
 
 transport.onchange = () => {
-  localStorage.setItem('k10-transport', transport.value);
+  localStorage.setItem('ESP32-transport', transport.value);
   frames = bytes = 0; rateStart = performance.now();
   applyTransport();
 };
@@ -168,7 +168,7 @@ transport.onchange = () => {
 function connect() {
   host = hostInput.value.trim();
   if (!host) return;
-  localStorage.setItem('k10-host', host);
+  localStorage.setItem('ESP32-host', host);
   const url = `ws://${host}/ws`;
   checkEnvironment();
   note(`Connecting to ${url} ...`);
@@ -276,9 +276,9 @@ function showPerf(s) {
 
 // --- init -----------------------------------------------------------------------
 const params = new URLSearchParams(location.search);
-hostInput.value = params.get('host') || localStorage.getItem('k10-host') || '';
+hostInput.value = params.get('host') || localStorage.getItem('ESP32-host') || '';
 transport.value = ['ws', 'mjpeg'].includes(params.get('transport')) ? params.get('transport')
-  : (localStorage.getItem('k10-transport') || 'ws');
+  : (localStorage.getItem('ESP32-transport') || 'ws');
 checkEnvironment();
 </script>
 </body>
