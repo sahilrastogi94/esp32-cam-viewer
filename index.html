@@ -9,9 +9,13 @@
   HTTPS from a public origin (GitHub Pages, any static host) to try Chrome's
   Local Network Access for WebSockets.
 
-  It talks to the board only through ws://<board-ip>/ws:
+  Status and controls always go through ws://<board-ip>/ws:
     board -> page: binary = JPEG frame, text = JSON {"type":"status"|"error",...}
-    page -> board: text "name=value" (framesize, quality, hmirror, vflip, colorbar, led)
+    page -> board: text "name=value" (framesize, quality, hmirror, vflip, colorbar, led,
+                   frames=0|1 to stop/resume frames on this socket)
+  Video comes from the same socket (WebSocket transport) or from an
+  <img src="http://<board-ip>/stream"> (MJPEG transport). MJPEG mode uses two of
+  the board's stream slots: the socket and the MJPEG stream.
 
   Chrome exempts ws:// to a private IP literal (or a .local name) from mixed-
   content blocking and shows a "local network access" permission prompt
@@ -53,6 +57,10 @@
 <header>
   <h1>K10 Camera <span>HTTPS viewer</span></h1>
   <input id="host" placeholder="board IP, e.g. 192.168.1.50" spellcheck="false">
+  <select id="transport" title="How video is delivered">
+    <option value="ws">WebSocket (/ws)</option>
+    <option value="mjpeg">MJPEG (/stream)</option>
+  </select>
   <button id="connect" class="primary">Connect</button>
   <div id="stats"></div>
 </header>
@@ -86,8 +94,8 @@
 
 <script>
 const $ = id => document.getElementById(id);
-const img = $('image'), hostInput = $('host'), connectBtn = $('connect');
-let ws = null;
+const img = $('image'), hostInput = $('host'), connectBtn = $('connect'), transport = $('transport');
+let ws = null, host = '';
 let frames = 0, bytes = 0, rateStart = performance.now(), rxFps = 0, rxKbps = 0;
 let lastStatus = null;
 
@@ -120,8 +128,41 @@ function setConnected(on) {
   $('controls').classList.toggle('disabled', !on);
 }
 
+function showVideo(src) {
+  img.src = src;
+  img.style.display = 'block';
+  $('placeholder').style.display = 'none';
+}
+
+// Applies the transport choice to an open connection.
+function applyTransport() {
+  if (!ws || ws.readyState !== WebSocket.OPEN) return;
+  if (transport.value === 'mjpeg') {
+    ws.send('frames=0');                       // video comes from /stream instead
+    const url = `http://${host}/stream?t=${Date.now()}`;
+    note(`MJPEG: ${url}`);
+    showVideo(url);
+  } else {
+    img.src = 'data:,';                        // closes any MJPEG request
+    ws.send('frames=1');
+  }
+}
+
+// Only meaningful for MJPEG; WebSocket frames are blob URLs that always decode.
+img.onerror = () => {
+  if (!ws || transport.value !== 'mjpeg' || !img.src.startsWith('http')) return;
+  note('MJPEG stream failed. If the console shows "Mixed Content … automatically upgraded to HTTPS", Chrome '
+       + 'does not exempt &lt;img&gt; from mixed content here; otherwise the board may be out of stream slots.', 'err');
+};
+
+transport.onchange = () => {
+  localStorage.setItem('k10-transport', transport.value);
+  frames = bytes = 0; rateStart = performance.now();
+  applyTransport();
+};
+
 function connect() {
-  const host = hostInput.value.trim();
+  host = hostInput.value.trim();
   if (!host) return;
   localStorage.setItem('k10-host', host);
   const url = `ws://${host}/ws`;
@@ -142,19 +183,23 @@ function connect() {
     opened = true;
     note('Connected', 'ok');
     frames = bytes = 0; rateStart = performance.now();
+    applyTransport();
   };
   ws.onmessage = e => {
     if (typeof e.data === 'string') {
       const msg = JSON.parse(e.data);
-      if (msg.type === 'error') note(msg.message, 'err');
+      if (msg.type === 'error') {
+        note(msg.message === 'Unknown variable' && transport.value === 'mjpeg'
+          ? 'Board firmware predates MJPEG mode (no "frames" command): video is being sent twice. Reflash it.'
+          : msg.message, 'err');
+      }
       else onStatus(msg);
       return;
     }
+    if (transport.value !== 'ws') return;      // a frame already in flight when we switched
     frames++; bytes += e.data.size;
     const old = img.src;
-    img.src = URL.createObjectURL(e.data);
-    img.style.display = 'block';
-    $('placeholder').style.display = 'none';
+    showVideo(URL.createObjectURL(e.data));
     if (old.startsWith('blob:')) URL.revokeObjectURL(old);
   };
   ws.onclose = e => {
@@ -169,6 +214,8 @@ function connect() {
 
 function disconnect() {
   if (ws) { ws.onclose = null; ws.close(); ws = null; }
+  if (img.src.startsWith('http')) img.src = 'data:,';   // close the MJPEG stream too
+  lastStatus = null;
   setConnected(false);
 }
 
@@ -201,13 +248,20 @@ setInterval(() => {
   frames = bytes = 0; rateStart = now;
   if (!ws || !lastStatus) { $('stats').textContent = ''; return; }
   const s = lastStatus;
+  // An <img> doesn't expose MJPEG frame counts, so only the board's rate is known then.
+  const rx = transport.value === 'ws'
+    ? `WebSocket, received <b>${rxFps.toFixed(1)}</b> fps, ${Math.round(rxKbps)} kbit/s`
+    : 'MJPEG';
   $('stats').innerHTML = s.camera_ok
-    ? `<b>${s.width}×${s.height}</b> · received <b>${rxFps.toFixed(1)}</b> fps, ${Math.round(rxKbps)} kbit/s · board ${s.fps.toFixed(1)} fps · ${s.clients} viewer${s.clients === 1 ? '' : 's'}`
+    ? `<b>${s.width}×${s.height}</b> · ${rx} · board ${s.fps.toFixed(1)} fps · ${s.clients} stream${s.clients === 1 ? '' : 's'} open`
     : '<span style="color:var(--err)">camera error</span>';
 }, 1000);
 
 // --- init -----------------------------------------------------------------------
-hostInput.value = new URLSearchParams(location.search).get('host') || localStorage.getItem('k10-host') || '';
+const params = new URLSearchParams(location.search);
+hostInput.value = params.get('host') || localStorage.getItem('k10-host') || '';
+transport.value = ['ws', 'mjpeg'].includes(params.get('transport')) ? params.get('transport')
+  : (localStorage.getItem('k10-transport') || 'ws');
 checkEnvironment();
 </script>
 </body>
