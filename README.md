@@ -1,7 +1,9 @@
 # ESP32 Camera – HTTPS viewer
 
 Browser viewer for the ESP32 camera web server firmware, for trying
-Chrome's Local Network Access from an HTTPS page.
+Chrome's Local Network Access from an HTTPS page. Works with the UNIHIKER K10
+(GC2145, software JPEG) and the FireBeetle 2 ESP32-S3 (OV2640, hardware JPEG):
+it shows only the controls the connected board reports.
 
 Open the GitHub Pages URL, enter the IP address shown on the ESP32's screen (or add
 `?host=192.168.x.x` to the URL) and press Connect. Chrome asks once for permission
