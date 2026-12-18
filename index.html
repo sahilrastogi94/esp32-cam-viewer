@@ -15,7 +15,8 @@
                    brightness, contrast, saturation, awb, aec, agc, flicker where the board
                    has them, frames=0|1 to stop/resume frames on this socket)
   Only the controls a board reports in its status are shown, so one page serves
-  the K10 (GC2145, software JPEG) and the FireBeetle 2 (OV2640, hardware JPEG).
+  the K10 (GC2145, software JPEG) and the FireBeetle 2 (OV2640, OV3660, OV5640 with
+  hardware JPEG, or OV7670 with software JPEG).
   Video comes from the same socket (WebSocket transport) or from an
   <img src="http://<board-ip>/stream"> (MJPEG transport). MJPEG mode uses two of
   the board's stream slots: the socket and the MJPEG stream.
@@ -83,6 +84,9 @@
   <aside id="controls" class="disabled">
     <div class="row"><label for="framesize">Resolution</label>
       <select id="framesize" data-var="framesize">
+        <option value="23">QSXGA 2560×1920</option><option value="21">WQXGA 2560×1600</option>
+        <option value="20">QHD 2560×1440</option><option value="19">QXGA 2048×1536</option>
+        <option value="16">FHD 1920×1080</option>
         <option value="15">UXGA 1600×1200</option><option value="14">SXGA 1280×1024</option>
         <option value="13">HD 1280×720</option><option value="12">XGA 1024×768</option>
         <option value="11">SVGA 800×600</option><option value="10">VGA 640×480</option>
@@ -244,9 +248,16 @@ connectBtn.onclick = () => ws ? disconnect() : connect();
 hostInput.onkeydown = e => { if (e.key === 'Enter' && !ws) connect(); };
 
 // --- status + controls ----------------------------------------------------------
+// Offers only the sizes the sensor supports: bit N of mask is framesize N.
+// Firmware that does not send the mask (K10) goes up to UXGA.
+function showFramesizes(mask = 0xffff) {
+  for (const o of $('framesize').options) o.hidden = o.disabled = !(mask >> o.value & 1);
+}
+
 function onStatus(s) {
   const first = !lastStatus;
   lastStatus = s;
+  showFramesizes(s.framesizes);
   for (const el of document.querySelectorAll('[data-var]')) {
     const v = s[el.dataset.var];
     el.closest('.row').hidden = v === undefined;               // this board has no such control
@@ -280,8 +291,8 @@ setInterval(() => {
   showPerf(s);
 }, 1000);
 
-// Board-side timings. The K10 sends encoder/pixformat numbers and encode_ms;
-// hardware-JPEG boards send encoder_name/pixformat_name and hw_jpeg instead.
+// Board-side timings. The K10 sends encoder/pixformat numbers; the FireBeetle 2
+// sends encoder_name/pixformat_name. Hardware JPEG has hw_jpeg and no encode_ms.
 // Older firmware sends none of them.
 const ENCODERS = ['esp32-camera', 'esp_new_jpeg', 'esp_new_jpeg dual-core'];
 const PIXFORMATS = ['RGB565', 'YUV422'];
