@@ -25,6 +25,12 @@
   content blocking and shows a "local network access" permission prompt
   instead. Use the IP address, not a public DNS name that resolves to it.
   Open with ?host=192.168.x.x to fill the address in.
+
+  A page cannot search the network, so "Find boards" tries known addresses: the
+  mDNS names the firmware uses by default (BOARD_NAMES), names seen before and
+  the last address. It reads http://<address>/status, which uses no stream slot.
+  It runs by itself on opening once local network access has been granted. The
+  page then connects to the last board used, or to the only one that answers.
 -->
 <style>
   :root { --bg:#101418; --panel:#182027; --line:#2a343d; --fg:#eef1f3; --dim:#8a96a0; --accent:#3ddc97; --accent-fg:#062b1b; --warn:#f2b84b; --err:#ef6b6b; }
@@ -40,6 +46,9 @@
   #stats { margin-left: auto; color: var(--dim); font-size: 13px; font-variant-numeric: tabular-nums; }
   #stats b { color: var(--fg); font-weight: 500; }
   #notes { padding: 8px 18px; font-size: 13px; color: var(--dim); border-bottom: 1px solid var(--line); }
+  #boards { display: flex; gap: 8px; flex-wrap: wrap; padding: 8px 18px; border-bottom: 1px solid var(--line); }
+  #boards:empty { display: none; }
+  #boards button.current { border-color: var(--accent); color: var(--accent); }
   #perf { padding: 6px 18px; font-size: 13px; color: var(--dim); border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; }
   #perf:empty { display: none; }
   #perf b { color: var(--fg); font-weight: 500; }
@@ -64,20 +73,22 @@
 <body>
 <header>
   <h1>ESP32 Camera <span>HTTPS viewer</span></h1>
-  <input id="host" placeholder="board IP, e.g. 192.168.1.50" spellcheck="false">
+  <input id="host" placeholder="board IP or name.local" spellcheck="false">
   <select id="transport" title="How video is delivered">
     <option value="ws">WebSocket (/ws)</option>
     <option value="mjpeg">MJPEG (/stream)</option>
   </select>
   <button id="connect" class="primary">Connect</button>
+  <button id="find" title="Look for boards on this network">Find boards</button>
   <div id="stats"></div>
 </header>
+<div id="boards"></div>
 <div id="perf"></div>
 <div id="notes"></div>
 
 <main>
   <section id="viewer">
-    <div id="placeholder">Enter the IP shown on the ESP32's screen and press Connect.</div>
+    <div id="placeholder">Press Find boards, or enter the IP shown on the ESP32's screen and press Connect.</div>
     <img id="image" alt="camera">
   </section>
 
@@ -131,16 +142,104 @@ async function checkEnvironment() {
   if (!window.isSecureContext)
     note('Not a secure context: Chrome only grants local network access to HTTPS pages', 'warn');
   // Permission name changed over releases ("local-network-access", later "local-network").
-  for (const name of ['local-network', 'local-network-access']) {
-    try {
-      const status = await navigator.permissions.query({ name });
-      const show = () => note(`Permission "${name}": ${status.state}`, status.state === 'denied' ? 'err' : status.state === 'granted' ? 'ok' : '');
-      show();
-      status.onchange = () => { resetNotes(); checkEnvironment(); };
-      break;
-    } catch (e) { /* not known to this browser */ }
-  }
+  const status = await lnaPermission();
+  if (!status) return;
+  note(`Permission "${status.name}": ${status.state}`, status.state === 'denied' ? 'err' : status.state === 'granted' ? 'ok' : '');
 }
+
+async function lnaPermission() {
+  for (const name of ['local-network', 'local-network-access']) {
+    try { return await navigator.permissions.query({ name }); } catch (e) { /* not known to this browser */ }
+  }
+  return null;
+}
+
+// --- finding boards -------------------------------------------------------------
+// Default names of the firmware (menuconfig > Camera Web Server). A second board
+// with the same name adds "-2" by itself.
+const BOARD_NAMES = ['firebeetle-cam', 'k10-cam', 'firebeetle-cam-2', 'k10-cam-2'];
+const savedNames = () => { try { return JSON.parse(localStorage.getItem('ESP32-names')) || []; } catch (e) { return []; } };
+let search = 0;                                  // changes when a search starts or is called off
+let boards = [];                                 // found: {ip, label}
+
+// So that a board with its own name is found next time.
+function rememberName(name) {
+  if (!name || BOARD_NAMES.includes(name) || savedNames().includes(name)) return;
+  localStorage.setItem('ESP32-names', JSON.stringify([name, ...savedNames()].slice(0, 8)));
+}
+
+function showBoards() {
+  $('boards').replaceChildren(...boards.map(b => {
+    const button = document.createElement('button');
+    button.textContent = b.label;
+    button.classList.toggle('current', !!ws && host === b.ip);
+    button.onclick = () => { disconnect(); hostInput.value = b.ip; connect(); };
+    return button;
+  }));
+}
+
+async function probe(address, timeout) {
+  const reply = await fetch(`http://${address}/status`,
+    { targetAddressSpace: 'local', cache: 'no-store', signal: AbortSignal.timeout(timeout) });
+  const s = await reply.json();
+  if (s.type !== 'status') throw new Error('not a camera board');
+  // The IP address from here on: it needs no further name lookups, and Chrome
+  // leaves http:// images from an IP address alone.
+  return { ip: s.ip || address, name: s.hostname, label: s.hostname ? `${s.hostname}.local (${s.ip})` : address };
+}
+
+// opening: the page searches by itself and may reconnect to the last board at once.
+async function findBoards(opening = false) {
+  const id = ++search;
+  const permission = await lnaPermission();
+  if (id !== search) return;
+  const last = localStorage.getItem('ESP32-host');
+  const addresses = new Set([...BOARD_NAMES, ...savedNames()].map(n => `${n}.local`));
+  if (last) addresses.add(last);
+  boards = [];
+  showBoards();
+  $('find').disabled = true;
+  $('find').textContent = 'Searching...';
+
+  // The requests wait while Chrome asks for permission, so leave time to answer.
+  const timeout = permission?.state === 'prompt' ? 60000 : 10000;
+  const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+  let found, foundLast, lastBoard;
+  const first = new Promise(resolve => found = resolve);
+  const lastAnswered = new Promise(resolve => foundLast = resolve);
+  const all = Promise.allSettled([...addresses].map(async address => {
+    const board = await probe(address, timeout);
+    if (id !== search) return;
+    if (opening && address === last) { lastBoard = board; foundLast(); }
+    if (boards.some(b => b.ip === board.ip)) return;   // found by name and by IP
+    rememberName(board.name);
+    boards.push(board);
+    showBoards();
+    found();
+  }));
+  // Windows takes about 3 s to look up a name and 7 s to give up on one. So allow
+  // 5 s for every board to answer, but do not wait for the names that fail.
+  await Promise.race([all, lastAnswered, Promise.all([sleep(5000), first.then(() => sleep(1000))])]);
+  if (id !== search) return;
+  stopSearching();
+  const board = lastBoard || (boards.length === 1 && boards[0]);
+  if (board) { hostInput.value = board.ip; connect(); }
+  else if (boards.length) note(`Found ${boards.length} boards: pick one above`, 'ok');
+  else if ((await lnaPermission())?.state === 'denied')
+    note('Local network access is blocked for this site. Allow it under the padlock icon → Site settings.', 'err');
+  else note("No board found. Enter the IP shown on the board's screen. The board must be on this network, and its "
+            + 'firmware must be recent enough to announce a name.', 'warn');
+}
+
+// Late answers still add to the list unless the search was called off.
+function stopSearching() {
+  $('find').disabled = false;
+  $('find').textContent = 'Find boards';
+}
+function cancelSearch() { search++; stopSearching(); }
+
+$('find').onclick = () => { disconnect(); findBoards(); };
+hostInput.oninput = cancelSearch;                // the user is typing an address instead
 
 // --- connection ---------------------------------------------------------------
 function setConnected(on) {
@@ -185,6 +284,7 @@ transport.onchange = () => {
 function connect() {
   host = hostInput.value.trim();
   if (!host) return;
+  if ($('find').disabled) cancelSearch();        // Connect pressed during a search
   localStorage.setItem('ESP32-host', host);
   const url = `ws://${host}/ws`;
   checkEnvironment();
@@ -199,6 +299,7 @@ function connect() {
   }
   ws.binaryType = 'blob';
   setConnected(true);
+  showBoards();
 
   ws.onopen = () => {
     opened = true;
@@ -238,6 +339,7 @@ function disconnect() {
   if (img.src.startsWith('http')) img.src = 'data:,';   // close the MJPEG stream too
   lastStatus = null;
   setConnected(false);
+  showBoards();
 }
 
 connectBtn.onclick = () => ws ? disconnect() : connect();
@@ -253,6 +355,7 @@ function showFramesizes(mask = 0xffff) {
 function onStatus(s) {
   const first = !lastStatus;
   lastStatus = s;
+  if (first) rememberName(s.hostname);
   showFramesizes(s.framesizes);
   for (const el of document.querySelectorAll('[data-var]')) {
     const v = s[el.dataset.var];
@@ -311,6 +414,15 @@ hostInput.value = params.get('host') || localStorage.getItem('ESP32-host') || ''
 transport.value = ['ws', 'mjpeg'].includes(params.get('transport')) ? params.get('transport')
   : (localStorage.getItem('ESP32-transport') || 'ws');
 checkEnvironment();
+// Not before access is granted: a permission prompt should follow a click.
+lnaPermission().then(status => {
+  if (!status) return;
+  status.onchange = () => {
+    checkEnvironment();
+    if (status.state === 'granted' && !ws) findBoards();
+  };
+  if (status.state === 'granted' && !ws && !params.get('host')) findBoards(true);
+});
 </script>
 </body>
 </html>
