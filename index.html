@@ -12,7 +12,7 @@
   Status and controls always go through ws://<board-ip>/ws:
     board -> page: binary = JPEG frame, text = JSON {"type":"status"|"error",...}
     page -> board: text "name=value" (framesize, quality, hmirror, vflip, colorbar, led,
-                   brightness, contrast, saturation, awb, aec, agc, flicker where the board
+                   brightness, contrast, saturation, awb, aec, agc where the board
                    has them, frames=0|1 to stop/resume frames on this socket)
   Only the controls a board reports in its status are shown, so one page serves
   the K10 (GC2145, software JPEG) and the FireBeetle 2 (OV2640, OV3660, OV5640 with
@@ -106,10 +106,6 @@
     <div class="row" hidden><label for="awb">Auto white balance</label><input type="checkbox" id="awb" data-var="awb"></div>
     <div class="row" hidden><label for="aec">Auto exposure</label><input type="checkbox" id="aec" data-var="aec"></div>
     <div class="row" hidden><label for="agc">Auto gain</label><input type="checkbox" id="agc" data-var="agc"></div>
-    <div class="row" hidden><label for="flicker">Light flicker</label>
-      <select id="flicker" data-var="flicker" title="Mains frequency of the lighting; removes moving bands">
-        <option value="50">50 Hz</option><option value="60">60 Hz</option>
-      </select></div>
     <div class="row"><label for="hmirror">Mirror</label><input type="checkbox" id="hmirror" data-var="hmirror"></div>
     <div class="row"><label for="vflip">Flip</label><input type="checkbox" id="vflip" data-var="vflip"></div>
     <div class="row"><label for="colorbar">Test pattern</label><input type="checkbox" id="colorbar" data-var="colorbar"></div>
